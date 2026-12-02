@@ -234,17 +234,40 @@ public class CalSyncPlugin extends Plugin {
         return r;
     }
 
-    /** Borra del calendario todos los eventos que creó esta app. */
+    /** Borra del calendario todos los eventos que creó esta app (uno a uno por id, como hace la sincronización). */
     @PluginMethod
-    public void clear(PluginCall call) {
+    public void clear(final PluginCall call) {
         if (!ok(call)) return;
-        int n = getContext().getContentResolver().delete(Events.CONTENT_URI,
-            Events.CUSTOM_APP_PACKAGE + "=?", new String[] { getContext().getPackageName() });
-        getContext().getContentResolver().delete(adapter(Calendars.CONTENT_URI),
-            Calendars.ACCOUNT_NAME + "=? AND " + Calendars.ACCOUNT_TYPE + "=?",
-            new String[] { ACC, CalendarContract.ACCOUNT_TYPE_LOCAL });
-        JSObject r = new JSObject();
-        r.put("removed", n);
-        call.resolve(r);
+        new Thread(() -> {
+            try {
+                android.content.ContentResolver cr = getContext().getContentResolver();
+                String pkg = getContext().getPackageName();
+                java.util.ArrayList<Long> ids = new java.util.ArrayList<>();
+                try (Cursor c = cr.query(Events.CONTENT_URI, new String[] { Events._ID, Events.CUSTOM_APP_URI },
+                        Events.CUSTOM_APP_PACKAGE + "=? AND " + Events.DELETED + "=0", new String[] { pkg }, null)) {
+                    while (c != null && c.moveToNext()) {
+                        String u = c.getString(1);
+                        if (u != null && u.startsWith(SCHEME)) ids.add(c.getLong(0));
+                    }
+                }
+                int n = 0;
+                for (long id : ids) {
+                    try {
+                        n += cr.delete(ContentUris.withAppendedId(Events.CONTENT_URI, id), null, null);
+                    } catch (Exception ignored) { }
+                }
+                try {
+                    cr.delete(adapter(Calendars.CONTENT_URI),
+                        Calendars.ACCOUNT_NAME + "=? AND " + Calendars.ACCOUNT_TYPE + "=?",
+                        new String[] { ACC, CalendarContract.ACCOUNT_TYPE_LOCAL });
+                } catch (Exception ignored) { }
+                JSObject r = new JSObject();
+                r.put("removed", n);
+                r.put("found", ids.size());
+                call.resolve(r);
+            } catch (Exception e) {
+                call.reject("No se pudo limpiar: " + e.getMessage());
+            }
+        }).start();
     }
 }
